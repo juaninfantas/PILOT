@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Eye, Trash2 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows, fetchByIds } from "../../lib/supabase-fetch";
 import { useAuth } from "../../contexts/AuthContext";
 import { hasPermission } from "../../lib/permissions";
 import { RequirePermission } from "../../components/RequirePermission";
@@ -28,25 +29,26 @@ export function OpportunitiesListPage() {
   const loadRows = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    const { data: o, error: oppErr } = await supabase.from("Opportunity").select("*").order("updated_at", { ascending: false });
+    const { data: list, error: oppErr } = await fetchAllRows<Opp>((from, to) =>
+      supabase.from("Opportunity").select("*").order("updated_at", { ascending: false }).order("id").range(from, to),
+    );
     if (oppErr) {
       setRows([]);
       setLoadError(oppErr.message);
       setLoading(false);
       return;
     }
-    const list = (o as Opp[]) ?? [];
     const ids = [...new Set(list.map((x) => x.person_id))];
-    const { data: persons, error: personErr } = ids.length
-      ? await supabase.from("Person").select("id, name").in("id", ids)
-      : { data: [] as { id: string; name: string }[], error: null };
+    const { data: persons, error: personErr } = await fetchByIds<{ id: string; name: string }>(ids, (chunk, from, to) =>
+      supabase.from("Person").select("id, name").in("id", chunk).order("id").range(from, to),
+    );
     if (personErr) {
       setRows([]);
       setLoadError(personErr.message);
       setLoading(false);
       return;
     }
-    const byId = Object.fromEntries((persons ?? []).map((p) => [p.id, p.name]));
+    const byId = Object.fromEntries(persons.map((p) => [p.id, p.name]));
     setRows(list.map((x) => ({ ...x, person_name: byId[x.person_id] })));
     setLoading(false);
   }, []);

@@ -55,7 +55,9 @@ export function useIdleSessionSignOut(enabled: boolean, onIdle: () => void | Pro
   const lastActivityRef = useRef(Date.now());
   const lastLsWriteRef = useRef(0);
   const onIdleRef = useRef(onIdle);
-  onIdleRef.current = onIdle;
+  useEffect(() => {
+    onIdleRef.current = onIdle;
+  }, [onIdle]);
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined") return;

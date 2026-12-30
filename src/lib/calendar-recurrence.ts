@@ -103,28 +103,16 @@ export function expandCalendarEventInstances(
   const until = untilDayjs(rule);
   const out: ExpandedInstance[] = [];
 
-  if (rule.frequency === "DAILY") {
-    let cur = baseStart.clone();
-    let guard = 0;
-    while (cur.isBefore(rs) && guard++ < MAX_OCCURRENCES) cur = cur.add(interval, "day");
-    guard = 0;
-    while (guard++ < MAX_OCCURRENCES) {
-      if (until && cur.isAfter(until)) break;
-      if (cur.isAfter(re.add(1, "day"))) break;
-      pushIfInRange(cur, out);
-      cur = cur.add(interval, "day");
-    }
-    return out;
-  }
-
   if (rule.frequency === "WEEKLY") {
     const weekdays =
       rule.byweekday && rule.byweekday.length > 0
         ? [...new Set(rule.byweekday)].sort((a, b) => a - b)
         : [baseStart.day()];
-    const baseWeekStart = baseStart.startOf("week");
-    let w = 0;
-    while (w < MAX_OCCURRENCES && out.length < MAX_OCCURRENCES) {
+    /* Domingo de esa semana, sin depender del idioma configurado en dayjs. */
+    const baseWeekStart = baseStart.subtract(baseStart.day(), "day").startOf("day");
+    const firstWeek = Math.max(0, Math.floor(rs.diff(baseWeekStart, "week") / interval) - 1);
+    let w = firstWeek;
+    while (w < firstWeek + MAX_OCCURRENCES) {
       const ws = baseWeekStart.add(w * interval, "week");
       if (ws.isAfter(re.add(1, "week"))) break;
       for (const dow of weekdays) {
@@ -141,33 +129,14 @@ export function expandCalendarEventInstances(
     return out.sort((a, b) => a.start.getTime() - b.start.getTime());
   }
 
-  if (rule.frequency === "MONTHLY") {
-    let cur = baseStart.clone();
-    let guard = 0;
-    while (cur.isBefore(rs.subtract(1, "day")) && guard++ < MAX_OCCURRENCES) cur = cur.add(interval, "month");
-    guard = 0;
-    while (guard++ < MAX_OCCURRENCES) {
-      if (until && cur.isAfter(until)) break;
-      if (cur.isAfter(re.add(1, "month"))) break;
-      pushIfInRange(cur, out);
-      cur = cur.add(interval, "month");
-    }
-    return out;
+  /* Cada repetición se calcula desde el inicio: sumar de a un mes corría el día 31 al 28 para siempre. */
+  const unit = rule.frequency === "DAILY" ? "day" : rule.frequency === "MONTHLY" ? "month" : "year";
+  const firstVisible = rs.subtract(dur, "millisecond");
+  const first = Math.max(0, Math.floor(firstVisible.diff(baseStart, unit) / interval) - 1);
+  for (let n = first; n < first + MAX_OCCURRENCES; n++) {
+    const cur = baseStart.add(n * interval, unit);
+    if (cur.isAfter(re) || (until && cur.isAfter(until))) break;
+    pushIfInRange(cur, out);
   }
-
-  if (rule.frequency === "YEARLY") {
-    let cur = baseStart.clone();
-    let guard = 0;
-    while (cur.isBefore(rs.subtract(1, "day")) && guard++ < MAX_OCCURRENCES) cur = cur.add(interval, "year");
-    guard = 0;
-    while (guard++ < MAX_OCCURRENCES) {
-      if (until && cur.isAfter(until)) break;
-      if (cur.isAfter(re.add(1, "year"))) break;
-      pushIfInRange(cur, out);
-      cur = cur.add(interval, "year");
-    }
-    return out;
-  }
-
-  return [];
+  return out;
 }

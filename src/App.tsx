@@ -1,9 +1,10 @@
 import { Suspense } from "react";
-import { createBrowserRouter, Navigate, RouterProvider } from "react-router-dom";
+import { createBrowserRouter, Navigate, RouterProvider, type RouteObject } from "react-router-dom";
 import { AuthProvider } from "./contexts/AuthContext";
 import { RequireSession } from "./components/RequireSession";
 import { DashboardShell } from "./components/layout/DashboardShell";
 import { OrganizationProvider } from "./contexts/OrganizationContext";
+import { RouteError } from "./components/RouteError";
 import * as Pages from "./routes/lazy-pages";
 
 function RouteFallback() {
@@ -14,7 +15,7 @@ function RouteFallback() {
   );
 }
 
-const router = createBrowserRouter([
+const routes: RouteObject[] = [
   {
     path: "/",
     element: <Pages.LandingLayout />,
@@ -82,7 +83,9 @@ const router = createBrowserRouter([
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },
-]);
+];
+
+const router = createBrowserRouter([{ errorElement: <RouteError />, children: routes }]);
 
 export default function App() {
   return (

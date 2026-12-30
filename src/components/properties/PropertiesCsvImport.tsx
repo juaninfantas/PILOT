@@ -1,7 +1,24 @@
 import { useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { supabase } from "../../lib/supabase";
+import { parseCsv } from "../../lib/csv";
+import { PROPERTY_KIND_LABEL, PROPERTY_KINDS } from "../../lib/property-options";
+import type { PropertyKind } from "../../types/database";
 import { Button } from "../ui/button";
+
+/** Acepta el código (HOUSE) o la etiqueta en español (Casa); lo desconocido queda como «Otro». */
+function parseKind(raw: string | undefined): PropertyKind {
+  const v = (raw ?? "").trim().toLowerCase();
+  return PROPERTY_KINDS.find((k) => k.toLowerCase() === v || PROPERTY_KIND_LABEL[k].toLowerCase() === v) ?? "OTHER";
+}
+
+/** «120», «120.5», «120,5» y «1.200,5». */
+function parseM2(raw: string | undefined): number | null {
+  const v = (raw ?? "").trim();
+  if (!v) return null;
+  const n = Number(v.includes(",") ? v.replace(/\./g, "").replace(",", ".") : v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
 
 /** CSV mínimo: title,city_zone (obligatorios). Columnas opcionales: kind,address,total_m2 */
 export function PropertiesCsvImport({ organizationId, onDone }: { organizationId: string; onDone: () => void }) {
@@ -14,14 +31,15 @@ export function PropertiesCsvImport({ organizationId, onDone }: { organizationId
     if (!file) return;
     setError(null);
     setPending(true);
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).filter((l) => l.trim());
+    const lines = parseCsv(await file.text());
+    /* Permite volver a elegir el mismo archivo después de corregirlo. */
+    e.target.value = "";
     if (lines.length < 2) {
       setError("CSV vacío o sin encabezados");
       setPending(false);
       return;
     }
-    const header = lines[0].split(",").map((h) => h.trim().toLowerCase());
+    const header = lines[0].map((h) => h.toLowerCase());
     const ti = header.indexOf("title");
     const ci = header.indexOf("city_zone");
     if (ti < 0 || ci < 0) {
@@ -31,20 +49,21 @@ export function PropertiesCsvImport({ organizationId, onDone }: { organizationId
     }
     const { data: u } = await supabase.auth.getUser();
     const uid = u.user?.id ?? null;
-    const rows: { title: string; city_zone: string; kind?: string; address?: string | null; total_m2?: number | null }[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+    const rows: { title: string; city_zone: string; kind: PropertyKind; address?: string | null; total_m2?: number | null }[] = [];
+    const ki = header.indexOf("kind");
+    const ai = header.indexOf("address");
+    const mi = header.indexOf("total_m2");
+    for (const cols of lines.slice(1)) {
       const title = cols[ti];
       const city_zone = cols[ci];
       if (!title || !city_zone) continue;
-      const row: (typeof rows)[0] = { title, city_zone };
-      const ki = header.indexOf("kind");
-      if (ki >= 0 && cols[ki]) row.kind = cols[ki];
-      const ai = header.indexOf("address");
-      if (ai >= 0 && cols[ai]) row.address = cols[ai];
-      const mi = header.indexOf("total_m2");
-      if (mi >= 0 && cols[mi]) row.total_m2 = Number(cols[mi]) || null;
-      rows.push(row);
+      rows.push({
+        title,
+        city_zone,
+        kind: parseKind(cols[ki]),
+        address: cols[ai] || null,
+        total_m2: parseM2(cols[mi]),
+      });
     }
     if (!rows.length) {
       setError("No hay filas válidas");
@@ -56,7 +75,7 @@ export function PropertiesCsvImport({ organizationId, onDone }: { organizationId
         organization_id: organizationId,
         title: r.title,
         city_zone: r.city_zone,
-        kind: (r.kind as never) ?? "OTHER",
+        kind: r.kind,
         address: r.address ?? null,
         total_m2: r.total_m2 ?? null,
         created_by_id: uid,
@@ -64,10 +83,7 @@ export function PropertiesCsvImport({ organizationId, onDone }: { organizationId
     );
     setPending(false);
     if (ie) setError(ie.message);
-    else {
-      onDone();
-      e.target.value = "";
-    }
+    else onDone();
   }
 
   return (

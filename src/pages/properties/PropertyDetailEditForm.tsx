@@ -174,6 +174,7 @@ export function PropertyDetailEditForm({
           id="property-main-edit-form"
           key={`property-edit-${property.id}-${editFormKey}`}
           onSubmit={onSubmit}
+          onInvalidCapture={() => setEditTab("general")}
           onChange={() => {
             if (!dirty) setDirty(true);
           }}

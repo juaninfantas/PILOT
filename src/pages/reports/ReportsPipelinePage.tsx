@@ -4,6 +4,7 @@ import { RequirePermission } from "../../components/RequirePermission";
 import { FunnelShapeChart, type FunnelShapeRow } from "../../components/charts/FunnelShapeChart";
 import { NeoPageHeader, NeoPageShell } from "../../components/ui/neo-brutal";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
 import type { Database } from "../../types/database";
 
 type Opp = Database["public"]["Tables"]["Opportunity"]["Row"];
@@ -22,7 +23,9 @@ export function ReportsPipelinePage({ embedded = false }: { embedded?: boolean }
       const [f, s, o] = await Promise.all([
         supabase.from("Funnel").select("*").order("name"),
         supabase.from("FunnelStage").select("*").order("position"),
-        supabase.from("Opportunity").select("id, funnel_id, stage_id, estimated_value"),
+        fetchAllRows<Opp>((from, to) =>
+          supabase.from("Opportunity").select("id, funnel_id, stage_id, estimated_value").order("id").range(from, to),
+        ),
       ]);
       if (f.error) {
         setLoadError(f.error.message);
@@ -33,7 +36,7 @@ export function ReportsPipelinePage({ embedded = false }: { embedded?: boolean }
       const funnelRows = ((f.data as Funnel[]) ?? []).filter((row) => row.is_system !== true);
       setFunnels(funnelRows);
       setStages((s.data as Stage[]) ?? []);
-      setOpps((o.data as Opp[]) ?? []);
+      setOpps(o.data);
       if (funnelRows[0]?.id) setSelectedFunnel(funnelRows[0].id);
     })();
   }, []);

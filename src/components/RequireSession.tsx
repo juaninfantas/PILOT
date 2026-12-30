@@ -3,7 +3,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { isSupabaseConfigured } from "../lib/supabase";
 
 export function RequireSession({ children }: { children: React.ReactNode }) {
-  const { session, loading } = useAuth();
+  const { session, loading, permissionsReady } = useAuth();
   const loc = useLocation();
 
   if (!isSupabaseConfigured) {
@@ -19,7 +19,15 @@ export function RequireSession({ children }: { children: React.ReactNode }) {
   }
 
   if (!session) {
-    return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
+    return <Navigate to="/login" replace state={{ from: `${loc.pathname}${loc.search}${loc.hash}` }} />;
+  }
+
+  if (!permissionsReady) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center text-[var(--muted)]">
+        Cargando sesión…
+      </div>
+    );
   }
 
   return <>{children}</>;

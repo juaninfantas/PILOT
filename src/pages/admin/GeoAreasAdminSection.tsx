@@ -6,11 +6,11 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Label } from "../../components/ui/label";
 import { Modal } from "../../components/ui/modal";
+import { GeoCascadingSelect } from "../../components/geo/GeoCascadingSelect";
 import { geoLevelLabel } from "../../lib/geo-ui";
 
 type GeoCountry = Database["public"]["Tables"]["GeoCountryConfig"]["Row"];
 type GeoLevelDefRow = Database["public"]["Tables"]["GeoLevelDef"]["Row"];
-type GeoUnitRow = Database["public"]["Tables"]["GeoUnit"]["Row"];
 
 type NewLevelDraft = {
   level_key: string;
@@ -35,7 +35,6 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
   const [countries, setCountries] = useState<GeoCountry[]>([]);
   const [cc, setCc] = useState("AR");
   const [defs, setDefs] = useState<GeoLevelDefRow[]>([]);
-  const [units, setUnits] = useState<GeoUnitRow[]>([]);
   const [labelEdits, setLabelEdits] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -52,7 +51,6 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
 
   const [newUnitOpen, setNewUnitOpen] = useState(false);
   const [unitSaving, setUnitSaving] = useState(false);
-  const [unitParentId, setUnitParentId] = useState("");
   const [unitCode, setUnitCode] = useState("");
   const [unitName, setUnitName] = useState("");
   const [unitModalErr, setUnitModalErr] = useState<string | null>(null);
@@ -67,10 +65,7 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
     setLoading(true);
     setErr(null);
     const c = country.trim().toUpperCase();
-    const [{ data: defRows }, { data: unitRows }] = await Promise.all([
-      supabase.rpc("list_geo_level_defs", { p_country: c }),
-      supabase.from("GeoUnit").select("*").eq("country_code", c).order("level_index").order("name"),
-    ]);
+    const { data: defRows } = await supabase.rpc("list_geo_level_defs", { p_country: c });
     const dr = (defRows as GeoLevelDefRow[]) ?? [];
     setDefs(dr);
     const edits: Record<string, string> = {};
@@ -79,7 +74,6 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
       edits[key] = geoLevelLabel(d);
     }
     setLabelEdits(edits);
-    setUnits((unitRows as GeoUnitRow[]) ?? []);
     setLoading(false);
   }, []);
 
@@ -108,7 +102,6 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
   }
 
   function openNewUnitModal() {
-    setUnitParentId("");
     setUnitCode("");
     setUnitName("");
     setUnitModalErr(null);
@@ -227,15 +220,20 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
     setCc(code);
   }
 
-  async function createUnitSubmit(e: React.FormEvent) {
+  async function createUnitSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setUnitModalErr(null);
     const c = cc.trim().toUpperCase();
-    if (!unitParentId || !unitCode.trim() || !unitName.trim()) {
-      setUnitModalErr("Padre, código y nombre obligatorios.");
+    const pickedParentId = String(new FormData(e.currentTarget).get("geo_unit_id") ?? "");
+    if (!unitCode.trim() || !unitName.trim()) {
+      setUnitModalErr("Código y nombre obligatorios.");
       return;
     }
-    const parent = units.find((u) => u.id === unitParentId);
+    const parentQuery = supabase.from("GeoUnit").select("id, level_index").eq("country_code", c);
+    const { data: parent } = await (pickedParentId
+      ? parentQuery.eq("id", pickedParentId)
+      : parentQuery.eq("level_index", 0)
+    ).maybeSingle();
     if (!parent) {
       setUnitModalErr("Padre no encontrado.");
       return;
@@ -251,7 +249,7 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
     setUnitSaving(true);
     const { error } = await supabase.from("GeoUnit").insert({
       country_code: c,
-      parent_id: unitParentId,
+      parent_id: parent.id,
       level_index: nextLevel,
       code: unitCode.trim(),
       name: unitName.trim(),
@@ -262,7 +260,6 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
       setMsg("Unidad creada.");
       setUnitCode("");
       setUnitName("");
-      setUnitParentId("");
       setNewUnitOpen(false);
       void loadCountry(c);
     }
@@ -591,21 +588,10 @@ export function GeoAreasAdminSection({ embedded = false }: GeoAreasAdminSectionP
             País vigente según selector arriba: <strong>{cc}</strong>. La unidad hija será del nivel siguiente al padre elegido.
           </p>
           <div>
-            <Label htmlFor="nu-parent">Padre</Label>
-            <select
-              id="nu-parent"
-              className="mt-1 flex h-10 w-full rounded-lg border border-[var(--border)] bg-[#fffcf7] px-3 text-sm"
-              value={unitParentId}
-              onChange={(e) => setUnitParentId(e.target.value)}
-              required
-            >
-              <option value="">Seleccionar…</option>
-              {units.map((u) => (
-                <option key={u.id} value={u.id}>
-                  [L{u.level_index}] {u.name} ({u.code})
-                </option>
-              ))}
-            </select>
+            <p className="mb-2 text-sm font-medium">Padre</p>
+            {/* Búsqueda por niveles: el listado completo tiene decenas de miles de unidades y llegaba cortado en 1000. */}
+            <GeoCascadingSelect countryCode={cc} value={null} availableCountries={[cc]} />
+            <p className="mt-1 text-xs text-[var(--muted)]">Si no elegís ninguna, la unidad cuelga directamente del país.</p>
           </div>
           <div>
             <Label htmlFor="nu-code">Código (único bajo ese padre)</Label>

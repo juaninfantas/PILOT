@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
 import {
   buildRatesByPair,
   effectiveQuoteForUse,
@@ -37,19 +38,22 @@ export function ControlTowerExchangeTrend() {
       return;
     }
     let cancelled = false;
-    void supabase
-      .from("ExchangeRate")
-      .select("*")
-      .eq("organization_id", orgId)
-      .order("effective_at", { ascending: true })
-      .then(({ data, error }) => {
+    void fetchAllRows<ExchangeRateRow>((from, to) =>
+      supabase
+        .from("ExchangeRate")
+        .select("*")
+        .eq("organization_id", orgId)
+        .order("effective_at")
+        .order("id")
+        .range(from, to),
+    ).then(({ data, error }) => {
         if (cancelled) return;
         if (error) {
           console.error(error);
           setRows([]);
           return;
         }
-        setRows((data as ExchangeRateRow[]) ?? []);
+        setRows(data);
       });
     return () => {
       cancelled = true;

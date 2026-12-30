@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
 import { useAuth } from "../../contexts/AuthContext";
 import { hasPermission } from "../../lib/permissions";
 import { userLabelMap, type UserLabelRow } from "../../lib/created-by-display";
@@ -30,12 +31,21 @@ export function PeoplePage() {
   const [query, setQuery] = useState("");
   const [profileFilter, setProfileFilter] = useState("ALL");
 
-  async function loadPeople() {
+  const loadPeople = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     const [{ data: people, error: peopleErr }, { data: profs, error: profileErr }] = await Promise.all([
-      supabase.from("Person").select("*").order("name"),
-      supabase.from("PersonProfile").select("person_id, profile"),
+      fetchAllRows<Person>((from, to) =>
+        supabase.from("Person").select("*").order("name").order("id").range(from, to),
+      ),
+      fetchAllRows<{ person_id: string; profile: string }>((from, to) =>
+        supabase
+          .from("PersonProfile")
+          .select("person_id, profile")
+          .order("person_id")
+          .order("profile")
+          .range(from, to),
+      ),
     ]);
     if (peopleErr || profileErr) {
       setRows([]);
@@ -44,9 +54,9 @@ export function PeoplePage() {
       setLoading(false);
       return;
     }
-    setRows((people as Person[]) ?? []);
+    setRows(people);
     if (canSeeAuthors) {
-      const authorIds = [...new Set(((people as Person[]) ?? []).map((p) => p.created_by_id).filter(Boolean))] as string[];
+      const authorIds = [...new Set(people.map((p) => p.created_by_id).filter(Boolean))] as string[];
       if (authorIds.length > 0) {
         const { data: users } = await supabase.from("User").select("id, name, email").in("id", authorIds);
         setAuthorLabels(userLabelMap((users as UserLabelRow[]) ?? []));
@@ -55,17 +65,17 @@ export function PeoplePage() {
       }
     }
     const map: Record<string, string[]> = {};
-    for (const item of (profs as { person_id: string; profile: string }[]) ?? []) {
+    for (const item of profs) {
       if (!map[item.person_id]) map[item.person_id] = [];
       map[item.person_id].push(item.profile);
     }
     setProfilesByPerson(map);
     setLoading(false);
-  }
+  }, [canSeeAuthors]);
 
   useEffect(() => {
     void loadPeople();
-  }, []);
+  }, [loadPeople]);
 
   const filteredRows = useMemo(() => {
     const q = query.trim().toLowerCase();

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
@@ -23,9 +23,10 @@ export function SignUpPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
-    if (!loading && session) nav("/dashboard", { replace: true });
+    if (!loading && session && !submittingRef.current) nav("/dashboard", { replace: true });
   }, [loading, session, nav]);
 
   async function onSubmit(e: React.FormEvent) {
@@ -60,6 +61,7 @@ export function SignUpPage() {
       return;
     }
 
+    submittingRef.current = true;
     const { data: signUpData, error: signErr } = await supabase.auth.signUp({
       email: emailNorm,
       password,
@@ -77,11 +79,13 @@ export function SignUpPage() {
         p_slug: slugNorm,
         p_email: emailNorm,
       });
+      submittingRef.current = false;
       setPending(false);
       setError(formatAuthError(signErr));
       return;
     }
     if (!signUpData.session) {
+      submittingRef.current = false;
       setStoredOrgSlug(slugNorm);
       setPending(false);
       setSuccess(

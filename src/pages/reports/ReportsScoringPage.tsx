@@ -3,7 +3,9 @@ import { Link } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
 import { RequirePermission } from "../../components/RequirePermission";
 import { supabase } from "../../lib/supabase";
-import { rankPropertiesForPerson } from "../../lib/compute-opportunity-scores";
+import { fetchAllRows, fetchByIds } from "../../lib/supabase-fetch";
+import type { PersonPreference } from "../../types/database";
+import { loadRankingBase, rankPropertiesForPreference } from "../../lib/compute-opportunity-scores";
 import type { RankedProperty } from "../../lib/compute-opportunity-scores";
 import { useActiveOrganization } from "../../contexts/OrganizationContext";
 import { MatchExplainBreakdown } from "../../components/scoring/MatchExplainBreakdown";
@@ -59,63 +61,67 @@ export function ReportsScoringPage() {
     void (async () => {
       setBusy(true);
       setMsg(null);
-      const { data: profiles, error: pe } = await supabase.from("PersonProfile").select("person_id").eq("profile", "interesado");
-      if (pe) {
-        setMsg(pe.message);
+      const [profilesRes, peopleRes, oppsRes, rankingRes] = await Promise.all([
+        fetchAllRows<{ person_id: string }>((from, to) =>
+          supabase
+            .from("PersonProfile")
+            .select("person_id")
+            .eq("profile", "interesado")
+            .order("person_id")
+            .range(from, to),
+        ),
+        fetchAllRows<{ id: string; name: string }>((from, to) =>
+          supabase.from("Person").select("id, name").eq("organization_id", org.id).order("name").order("id").range(from, to),
+        ),
+        fetchAllRows<{ id: string; person_id: string }>((from, to) =>
+          supabase
+            .from("Opportunity")
+            .select("id, person_id")
+            .eq("organization_id", org.id)
+            .eq("status", "OPEN")
+            .order("id")
+            .range(from, to),
+        ),
+        loadRankingBase(org.id),
+      ]);
+      if (cancelled) return;
+      const failure = profilesRes.error?.message ?? peopleRes.error?.message ?? oppsRes.error?.message ?? rankingRes.error;
+      if (failure || !rankingRes.base) {
+        setMsg(failure ?? "No se pudo calcular el scoring.");
+        setAllRows([]);
         setBusy(false);
         return;
       }
-      const personIds = [...new Set((profiles as { person_id: string }[])?.map((p) => p.person_id) ?? [])];
-      if (!personIds.length) {
-        if (!cancelled) {
-          setAllRows([]);
-          setBusy(false);
-        }
-        return;
-      }
-
-      const { data: people, error: he } = await supabase
-        .from("Person")
-        .select("id, name")
-        .eq("organization_id", org.id)
-        .in("id", personIds)
-        .order("name");
-      if (he || !people?.length) {
-        if (!cancelled) {
-          if (he) setMsg(he.message);
-          setAllRows([]);
-          setBusy(false);
-        }
-        return;
-      }
-
-      const { data: openOpps } = await supabase
-        .from("Opportunity")
-        .select("id, person_id")
-        .eq("organization_id", org.id)
-        .eq("status", "OPEN");
-      const oppList = (openOpps as { id: string; person_id: string }[]) ?? [];
-      const personByOpp = Object.fromEntries(oppList.map((o) => [o.id, o.person_id]));
-      const exclude = new Set<string>();
-      if (oppList.length) {
-        const { data: opLinks } = await supabase
-          .from("OpportunityProperty")
-          .select("opportunity_id, property_id")
-          .in(
-            "opportunity_id",
-            oppList.map((o) => o.id),
-          );
-        for (const l of opLinks ?? []) {
-          const pid = personByOpp[(l as { opportunity_id: string }).opportunity_id];
-          if (pid) exclude.add(`${pid}:${(l as { property_id: string }).property_id}`);
-        }
-      }
+      const base = rankingRes.base;
+      const interested = new Set(profilesRes.data.map((p) => p.person_id));
+      const people = peopleRes.data.filter((p) => interested.has(p.id));
+      const oppList = oppsRes.data;
+      const personByOpp = new Map(oppList.map((o) => [o.id, o.person_id]));
+      const [linksRes, prefsRes] = await Promise.all([
+        fetchByIds<{ opportunity_id: string; property_id: string }>(
+          oppList.map((o) => o.id),
+          (chunk, from, to) =>
+            supabase
+              .from("OpportunityProperty")
+              .select("opportunity_id, property_id")
+              .in("opportunity_id", chunk)
+              .order("opportunity_id")
+              .order("property_id")
+              .range(from, to),
+        ),
+        fetchByIds<PersonPreference>(
+          people.map((p) => p.id),
+          (chunk, from, to) =>
+            supabase.from("PersonPreference").select("*").in("person_id", chunk).order("person_id").range(from, to),
+        ),
+      ]);
+      if (cancelled) return;
+      const exclude = new Set(linksRes.data.map((l) => `${personByOpp.get(l.opportunity_id)}:${l.property_id}`));
+      const prefByPerson = new Map(prefsRes.data.map((p) => [p.person_id, p]));
 
       const out: Row[] = [];
       for (const p of people) {
-        const { ranked, error: re } = await rankPropertiesForPerson(org.id, p.id);
-        if (re) continue;
-        const positive = ranked.filter((r) => r.score > 0);
+        const positive = rankPropertiesForPreference(base, prefByPerson.get(p.id) ?? null).filter((r) => r.score > 0);
         for (const r of positive.slice(0, 25)) {
           if (exclude.has(`${p.id}:${r.property_id}`)) continue;
           out.push({

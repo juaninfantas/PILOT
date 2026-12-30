@@ -154,12 +154,13 @@ export function OpportunityNewPage() {
       return;
     }
     if (propIds.length) {
-      await supabase.from("OpportunityProperty").insert(
+      const { error: linkError } = await supabase.from("OpportunityProperty").insert(
         propIds.map((property_id) => ({
           opportunity_id: opp.id,
           property_id,
         })),
       );
+      if (linkError) window.alert(`La oportunidad se creó, pero no se vincularon las propiedades: ${linkError.message}`);
       await recomputeMatchingForPerson(personId);
     }
     nav(`/dashboard/opportunities/${opp.id}`);

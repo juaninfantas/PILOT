@@ -14,13 +14,12 @@ export function DashboardLayout() {
   const { permissions } = useAuth();
   const { pilotStaff } = useOrganization();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const perms = permissions ?? [];
   const showMobileDock = useMemo(
     () =>
-      hasPermission(perms, "view_notes") ||
-      hasPermission(perms, "view_calendar") ||
-      hasPermission(perms, "view_properties"),
-    [perms],
+      hasPermission(permissions, "view_notes") ||
+      hasPermission(permissions, "view_calendar") ||
+      hasPermission(permissions, "view_properties"),
+    [permissions],
   );
 
   useEffect(() => {
@@ -42,7 +41,7 @@ export function DashboardLayout() {
         />
       ) : null}
       <Sidebar
-        permissions={permissions ?? []}
+        permissions={permissions}
         platformStaff={pilotStaff.platformStaff}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
@@ -81,7 +80,7 @@ export function DashboardLayout() {
         >
           <Outlet />
         </main>
-        {showMobileDock ? <MobileBottomNav permissions={perms} /> : null}
+        {showMobileDock ? <MobileBottomNav permissions={permissions} /> : null}
       </div>
     </div>
   );

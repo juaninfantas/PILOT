@@ -7,6 +7,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { hasPermission } from "../lib/permissions";
 import { opportunityStatusLabel } from "../lib/crm-labels";
 import { supabase } from "../lib/supabase";
+import { fetchAllRows } from "../lib/supabase-fetch";
 import type { Database } from "../types/database";
 import { ReportsPriceGeoPage } from "./reports/ReportsPriceGeoPage";
 
@@ -29,10 +30,12 @@ export function DashboardPage() {
   useEffect(() => {
     void (async () => {
       const [o, p] = await Promise.all([
-        supabase.from("Opportunity").select("status"),
+        fetchAllRows<{ status: OppStatus }>((from, to) =>
+          supabase.from("Opportunity").select("status").order("id").range(from, to),
+        ),
         supabase.from("Property").select("id", { count: "exact", head: true }),
       ]);
-      setOpps((o.data as { status: OppStatus }[]) ?? []);
+      setOpps(o.data);
       setStock(p.count ?? 0);
     })();
   }, []);
@@ -45,7 +48,7 @@ export function DashboardPage() {
     return m;
   }, [opps]);
 
-  const entries = Object.entries(byStatus);
+  const entries = useMemo(() => Object.entries(byStatus), [byStatus]);
   const maxStatus = Math.max(...entries.map(([, v]) => v), 1);
   const totalOpp = opps.length;
   const closed = (byStatus.WON ?? 0) + (byStatus.LOST ?? 0);
