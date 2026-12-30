@@ -12,6 +12,8 @@ const authStorage =
     : undefined;
 
 export const supabase = createClient(url ?? "", key ?? "", {
+  // PILOT comparte proyecto de Supabase con GAJO y Pepa: sus tablas viven en el schema `pilot`.
+  db: { schema: "pilot" },
   auth: {
     persistSession: Boolean(authStorage),
     storage: authStorage,
