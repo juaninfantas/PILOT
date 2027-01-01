@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { RequirePermission } from "../../components/RequirePermission";
 import { NeoCard, NeoPageHeader, NeoPageShell } from "../../components/ui/neo-brutal";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
 import type { Database } from "../../types/database";
 
 type Opp = Database["public"]["Tables"]["Opportunity"]["Row"];
@@ -17,12 +18,15 @@ export function ReportsFinalStatesPage({ embedded = false }: { embedded?: boolea
   const [rows, setRows] = useState<Opp[]>([]);
 
   useEffect(() => {
-    void supabase
-      .from("Opportunity")
-      .select("id, title, status, lost_reason, updated_at")
-      .in("status", ["WON", "LOST", "ONHOLD"])
-      .order("updated_at", { ascending: false })
-      .then(({ data }) => setRows((data as Opp[]) ?? []));
+    void fetchAllRows<Opp>((from, to) =>
+      supabase
+        .from("Opportunity")
+        .select("id, title, status, lost_reason, updated_at")
+        .in("status", ["WON", "LOST", "ONHOLD"])
+        .order("updated_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+    ).then(({ data }) => setRows(data));
   }, []);
 
   const grouped = useMemo(

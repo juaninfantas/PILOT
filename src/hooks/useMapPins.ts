@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../lib/supabase";
+import { fetchAllRows, fetchByIds } from "../lib/supabase-fetch";
 import { PROPERTY_KIND_LABEL } from "../lib/property-options";
 import type { MapPin } from "../components/map/PropertyMap";
 import type { Database } from "../types/database";
 
-type Property = Database["public"]["Tables"]["Property"]["Row"];
+type Property = Pick<
+  Database["public"]["Tables"]["Property"]["Row"],
+  "id" | "title" | "city_zone" | "lat" | "lng" | "kind"
+>;
 type PriceRow = Database["public"]["Tables"]["PropertyPrice"]["Row"];
 
 export function useMapPins() {
@@ -15,34 +19,42 @@ export function useMapPins() {
     let cancelled = false;
     void (async () => {
       setLoading(true);
-      const { data: plist } = await supabase.from("Property").select("*");
+      const { data: list } = await fetchAllRows<Property>((from, to) =>
+        supabase
+          .from("Property")
+          .select("id, title, city_zone, lat, lng, kind")
+          .not("lat", "is", null)
+          .not("lng", "is", null)
+          .order("id")
+          .range(from, to),
+      );
       if (cancelled) return;
-      const list = (plist as Property[])?.filter((p) => p.lat != null && p.lng != null) ?? [];
       const ids = list.map((p) => p.id);
-      const byProp: Record<string, PriceRow[]> = {};
+      const latest = new Map<string, PriceRow>();
       if (ids.length) {
-        const { data: prs } = await supabase
-          .from("PropertyPrice")
-          .select("property_id, amount, currency, kind, effective_at")
-          .in("property_id", ids)
-          .eq("kind", "LISTING_PUBLIC")
-          .order("effective_at", { ascending: false });
+        const { data: prs } = await fetchByIds<PriceRow>(ids, (chunk, from, to) =>
+          supabase
+            .from("PropertyPrice")
+            .select("property_id, amount, currency, kind, effective_at")
+            .in("property_id", chunk)
+            .eq("kind", "LISTING_PUBLIC")
+            .order("effective_at", { ascending: false })
+            .order("id")
+            .range(from, to),
+        );
         if (cancelled) return;
-        for (const row of (prs as PriceRow[]) ?? []) {
-          if (!byProp[row.property_id]) byProp[row.property_id] = [];
-          if (byProp[row.property_id].length < 1) byProp[row.property_id].push(row);
-        }
+        for (const row of prs) if (!latest.has(row.property_id)) latest.set(row.property_id, row);
       }
 
       const next: MapPin[] = list.map((p) => {
-        const pr = byProp[p.id]?.[0];
+        const pr = latest.get(p.id);
         return {
           id: p.id,
           title: p.title,
           city_zone: p.city_zone,
           lat: p.lat!,
           lng: p.lng!,
-          priceLabel: pr ? `${pr.currency} ${Number(pr.amount).toLocaleString()}` : "—",
+          priceLabel: pr ? `${pr.currency} ${Number(pr.amount).toLocaleString("es-AR")}` : "—",
           kindLabel: PROPERTY_KIND_LABEL[p.kind],
         };
       });

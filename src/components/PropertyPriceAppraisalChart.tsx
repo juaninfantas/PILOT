@@ -275,7 +275,7 @@ export function PropertyPriceAppraisalChart(props: {
     if (maxTd - minTd < 86400000) minTd = maxTd - 86400000 * 7;
 
     const valCandidates = [...lPts, ...oPts, ...aPts, ...ePts].map((p) => p.v).filter(Number.isFinite);
-    let minVt = Math.min(...valCandidates);
+    const minVt = Math.min(...valCandidates);
     let maxVt = Math.max(...valCandidates);
     if (minVt === maxVt) maxVt = minVt + 1;
 

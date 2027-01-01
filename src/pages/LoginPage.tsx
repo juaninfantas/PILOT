@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
@@ -21,6 +21,9 @@ export function LoginPage() {
   const [emailNotConfirmed, setEmailNotConfirmed] = useState(false);
   const [resendMsg, setResendMsg] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  /** Mientras se valida la inmobiliaria no hay que entrar al panel aunque ya exista sesión. */
+  const submittingRef = useRef(false);
+  const from = loc.state?.from ?? "/dashboard";
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -33,8 +36,10 @@ export function LoginPage() {
       return;
     }
     setPending(true);
+    submittingRef.current = true;
     const { error: err } = await supabase.auth.signInWithPassword({ email, password });
     if (err) {
+      submittingRef.current = false;
       setPending(false);
       if (isEmailNotConfirmedError(err)) {
         setEmailNotConfirmed(true);
@@ -48,10 +53,11 @@ export function LoginPage() {
     setPending(false);
     if (!join.ok) {
       await supabase.auth.signOut();
+      submittingRef.current = false;
       setError(join.error);
       return;
     }
-    nav(loc.state?.from ?? "/dashboard", { replace: true });
+    nav(from, { replace: true });
   }
 
   async function resendConfirmation() {
@@ -74,8 +80,8 @@ export function LoginPage() {
   }
 
   useEffect(() => {
-    if (!loading && session) nav("/dashboard", { replace: true });
-  }, [loading, session, nav]);
+    if (!loading && session && !submittingRef.current) nav(from, { replace: true });
+  }, [loading, session, nav, from]);
 
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-10 bg-[var(--background)] p-4">

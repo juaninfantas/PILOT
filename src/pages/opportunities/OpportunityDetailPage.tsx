@@ -3,6 +3,8 @@ import { Link, useParams } from "react-router-dom";
 import { Archive, ArchiveRestore, ChevronDown, Pencil, Trash2 } from "lucide-react";
 import { MatchScoreInfoButton } from "../../components/scoring/MatchScoreInfoButton";
 import { supabase } from "../../lib/supabase";
+import { fetchByIds } from "../../lib/supabase-fetch";
+import { recordFunnelMove } from "../../lib/funnel-history";
 import { useCurrencyCatalog } from "../../contexts/CurrencyCatalogContext";
 import { useAuth } from "../../contexts/AuthContext";
 import { hasPermission } from "../../lib/permissions";
@@ -274,25 +276,32 @@ export function OpportunityDetailPage() {
     }
     let cancelled = false;
     void (async () => {
+      const ids = links.map((l) => l.property_id);
       const map: Record<string, { prices: PriceRow[]; appraisals: AppraisalRow[] }> = {};
-      await Promise.all(
-        links.map(async (l) => {
-          const pid = l.property_id;
-          const [pr, ap] = await Promise.all([
-            supabase
-              .from("PropertyPrice")
-              .select("*")
-              .eq("property_id", pid)
-              .in("kind", ["LISTING_PUBLIC", "OFFER_OPPORTUNITY"])
-              .order("effective_at", { ascending: true }),
-            supabase.from("PropertyAppraisal").select("*").eq("property_id", pid).order("appraised_at", { ascending: true }),
-          ]);
-          map[pid] = {
-            prices: (pr.data as PriceRow[]) ?? [],
-            appraisals: (ap.data as AppraisalRow[]) ?? [],
-          };
-        }),
-      );
+      for (const pid of ids) map[pid] = { prices: [], appraisals: [] };
+      const [pr, ap] = await Promise.all([
+        fetchByIds<PriceRow>(ids, (chunk, from, to) =>
+          supabase
+            .from("PropertyPrice")
+            .select("*")
+            .in("property_id", chunk)
+            .in("kind", ["LISTING_PUBLIC", "OFFER_OPPORTUNITY"])
+            .order("effective_at")
+            .order("id")
+            .range(from, to),
+        ),
+        fetchByIds<AppraisalRow>(ids, (chunk, from, to) =>
+          supabase
+            .from("PropertyAppraisal")
+            .select("*")
+            .in("property_id", chunk)
+            .order("appraised_at")
+            .order("id")
+            .range(from, to),
+        ),
+      ]);
+      for (const row of pr.data) map[row.property_id].prices.push(row);
+      for (const row of ap.data) map[row.property_id].appraisals.push(row);
       if (!cancelled) setSeriesByProp(map);
     })();
     return () => {
@@ -305,23 +314,8 @@ export function OpportunityDetailPage() {
     next: { funnel_id: string | null; stage_id: string | null; status: Opp["status"] },
     reason: string | null,
   ) {
-    if (!id || !user?.id) return;
-    const sameFunnel = (prev.funnel_id ?? null) === next.funnel_id;
-    const sameStage = (prev.stage_id ?? null) === next.stage_id;
-    const sameStatus = prev.status === next.status;
-    if (sameFunnel && sameStage && sameStatus) return;
-    const { error: histErr } = await supabase.from("OpportunityFunnelHistory").insert({
-      opportunity_id: id,
-      from_funnel_id: prev.funnel_id,
-      to_funnel_id: next.funnel_id,
-      from_stage_id: prev.stage_id,
-      to_stage_id: next.stage_id,
-      from_status: prev.status,
-      to_status: next.status,
-      reason,
-      changed_by_id: user.id,
-    });
-    if (histErr) console.error("OpportunityFunnelHistory", histErr);
+    if (!id) return;
+    await recordFunnelMove({ opportunityId: id, userId: user?.id, prev, next, reason });
   }
 
   async function saveStatus(e: React.FormEvent<HTMLFormElement>) {
@@ -466,20 +460,31 @@ export function OpportunityDetailPage() {
       return;
     }
     if (toRemove.length) {
-      await supabase
+      const { error: activityError } = await supabase
         .from("OpportunityActivity")
         .update({ property_id: null })
         .eq("opportunity_id", id)
         .in("property_id", toRemove);
-      await supabase.from("OpportunityProperty").delete().eq("opportunity_id", id).in("property_id", toRemove);
+      const { error: removeError } = activityError
+        ? { error: activityError }
+        : await supabase.from("OpportunityProperty").delete().eq("opportunity_id", id).in("property_id", toRemove);
+      if (removeError) {
+        setMsg(`No se pudieron quitar propiedades: ${removeError.message}`);
+        return;
+      }
     }
     if (toAdd.length) {
-      await supabase.from("OpportunityProperty").insert(
+      const { error: addError } = await supabase.from("OpportunityProperty").insert(
         toAdd.map((property_id) => ({
           opportunity_id: id,
           property_id,
         })),
       );
+      if (addError) {
+        setMsg(`No se pudieron vincular propiedades: ${addError.message}`);
+        void load();
+        return;
+      }
     }
     const r = await recomputeMatchingForPerson(opp.person_id);
     if (r.error) setMsg(`Vínculos guardados. Matching: ${r.error}`);

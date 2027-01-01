@@ -1,5 +1,7 @@
 import { supabase } from "./supabase";
+import { fetchByIds } from "./supabase-fetch";
 import { scorePropertyMatch } from "./matching";
+import { latestPriceByProperty, loadCurrencyConverter } from "./currency-convert";
 import type { Database, PersonPreference } from "../types/database";
 
 type PropRow = Database["public"]["Tables"]["Property"]["Row"];
@@ -18,64 +20,49 @@ export async function recomputeMatchingForPerson(personId: string): Promise<{ er
   const oppIds = (opps ?? []).map((o) => o.id);
   if (!oppIds.length) return {};
 
-  const { data: allLinks, error: le } = await supabase
-    .from("OpportunityProperty")
-    .select("opportunity_id, property_id")
-    .in("opportunity_id", oppIds);
+  const { data: linkRows, error: le } = await fetchByIds<{ opportunity_id: string; property_id: string }>(
+    oppIds,
+    (chunk, from, to) =>
+      supabase
+        .from("OpportunityProperty")
+        .select("opportunity_id, property_id")
+        .in("opportunity_id", chunk)
+        .order("opportunity_id")
+        .order("property_id")
+        .range(from, to),
+  );
   if (le) return { error: le.message };
 
-  const linkRows = allLinks ?? [];
   if (!linkRows.length) return {};
 
-  const propIds = [...new Set(linkRows.map((l) => l.property_id))];
-
-  const { data: props, error: propsE } = await supabase.from("Property").select("*").in("id", propIds);
+  const propIds = linkRows.map((l) => l.property_id);
+  const [{ data: props, error: propsE }, { data: priceRows, error: priceE }, convert] = await Promise.all([
+    fetchByIds<PropRow>(propIds, (chunk, from, to) =>
+      supabase.from("Property").select("*").in("id", chunk).order("id").range(from, to),
+    ),
+    fetchByIds<{ property_id: string; amount: string; currency: string }>(propIds, (chunk, from, to) =>
+      supabase
+        .from("PropertyPrice")
+        .select("property_id, amount, currency, effective_at")
+        .in("property_id", chunk)
+        .eq("kind", "LISTING_PUBLIC")
+        .order("effective_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+    ),
+    loadCurrencyConverter(),
+  ]);
   if (propsE) return { error: propsE.message };
+  if (priceE) return { error: priceE.message };
 
-  const propById = Object.fromEntries(((props ?? []) as PropRow[]).map((p) => [p.id, p]));
-
-  const { data: priceRows } = await supabase
-    .from("PropertyPrice")
-    .select("property_id, amount, effective_at")
-    .in("property_id", propIds)
-    .eq("kind", "LISTING_PUBLIC")
-    .order("effective_at", { ascending: false });
-
-  const pubByProp = new Map<string, number>();
-  for (const row of priceRows ?? []) {
-    const pid = (row as { property_id: string }).property_id;
-    if (!pubByProp.has(pid)) {
-      pubByProp.set(pid, Number((row as { amount: string }).amount));
-    }
-  }
+  const propById = new Map(props.map((p) => [p.id, p]));
+  const prices = latestPriceByProperty(priceRows);
 
   const updates: { oppId: string; propId: string; score: number; explainJson: string }[] = [];
   for (const link of linkRows) {
-    const prop = propById[link.property_id];
+    const prop = propById.get(link.property_id);
     if (!prop) continue;
-    const pubAmount = Number.isFinite(pubByProp.get(link.property_id))
-      ? (pubByProp.get(link.property_id) ?? null)
-      : null;
-
-    const explain = scorePropertyMatch(
-      {
-        city_zone: prop.city_zone,
-        kind: prop.kind,
-        listing_status: prop.listing_status,
-        covered_m2: prop.covered_m2,
-        total_m2: prop.total_m2,
-        amenity_tags: prop.amenity_tags,
-        condition: prop.condition,
-        title: prop.title,
-        description: prop.description,
-        rooms: prop.rooms,
-        bathrooms: prop.bathrooms,
-        parking: prop.parking,
-      },
-      pref as PersonPreference | null,
-      pubAmount,
-    );
-
+    const explain = scorePropertyMatch(prop, pref as PersonPreference | null, prices.get(prop.id) ?? null, convert);
     updates.push({
       oppId: link.opportunity_id,
       propId: link.property_id,

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { RequirePermission } from "../../components/RequirePermission";
 import { NeoCard, NeoPageHeader, NeoPageShell } from "../../components/ui/neo-brutal";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows, fetchByIds } from "../../lib/supabase-fetch";
 import type { Database } from "../../types/database";
 import { geoLevelLabel } from "../../lib/geo-ui";
 import { useOrganization } from "../../contexts/OrganizationContext";
@@ -12,10 +13,33 @@ import { MonthlyListingAvgLineChart } from "../../components/charts/MonthlyListi
 
 type GeoLevelDefRow = Database["public"]["Tables"]["GeoLevelDef"]["Row"];
 type GeoUnitRow = Pick<Database["public"]["Tables"]["GeoUnit"]["Row"], "id" | "country_code" | "parent_id" | "level_index" | "name">;
+type PriceRow = Pick<
+  Database["public"]["Tables"]["PropertyPrice"]["Row"],
+  "property_id" | "amount" | "currency" | "effective_at"
+>;
 type PropRow = Pick<
   Database["public"]["Tables"]["Property"]["Row"],
   "id" | "geo_unit_id" | "listing_status" | "covered_m2" | "total_m2"
 >;
+
+/** Sólo las unidades usadas por la cartera y sus ancestros: el maestro completo tiene decenas de miles de filas por país. */
+async function fetchUnitsWithAncestors(unitIds: string[]): Promise<GeoUnitRow[]> {
+  const byId = new Map<string, GeoUnitRow>();
+  let pending = [...new Set(unitIds)];
+  while (pending.length) {
+    const { data } = await fetchByIds<GeoUnitRow>(pending, (chunk, from, to) =>
+      supabase
+        .from("GeoUnit")
+        .select("id,country_code,parent_id,level_index,name")
+        .in("id", chunk)
+        .order("id")
+        .range(from, to),
+    );
+    for (const u of data) byId.set(u.id, u);
+    pending = [...new Set(data.flatMap((u) => (u.parent_id && !byId.has(u.parent_id) ? [u.parent_id] : [])))];
+  }
+  return [...byId.values()];
+}
 
 /** Incluye todas las propiedades salvo archivadas. */
 function includePropertyInPriceGeoReport(listingStatus: PropRow["listing_status"]): boolean {
@@ -55,7 +79,7 @@ export function ReportsPriceGeoPage({
   const orgId = organization?.id ?? null;
 
   const [props, setProps] = useState<PropRow[]>([]);
-  const [prices, setPrices] = useState<Database["public"]["Tables"]["PropertyPrice"]["Row"][]>([]);
+  const [prices, setPrices] = useState<PriceRow[]>([]);
   const [rateRows, setRateRows] = useState<ExchangeRateRow[]>([]);
   const [countries, setCountries] = useState<string[]>([]);
   const [countryCode, setCountryCode] = useState("AR");
@@ -73,12 +97,27 @@ export function ReportsPriceGeoPage({
   useEffect(() => {
     void (async () => {
       const [p, pr, cc] = await Promise.all([
-        supabase.from("Property").select("id, geo_unit_id, listing_status, covered_m2, total_m2"),
-        supabase.from("PropertyPrice").select("*").eq("kind", "LISTING_PUBLIC").order("effective_at", { ascending: true }),
+        fetchAllRows<PropRow>((from, to) =>
+          supabase
+            .from("Property")
+            .select("id, geo_unit_id, listing_status, covered_m2, total_m2")
+            .order("id")
+            .range(from, to),
+        ),
+        fetchAllRows<PriceRow>((from, to) =>
+          supabase
+            .from("PropertyPrice")
+            .select("property_id, amount, currency, effective_at")
+            .eq("kind", "LISTING_PUBLIC")
+            .order("effective_at")
+            .order("id")
+            .range(from, to),
+        ),
         supabase.from("GeoCountryConfig").select("country_code").order("country_code"),
       ]);
-      setProps((p.data as PropRow[]) ?? []);
-      setPrices((pr.data as Database["public"]["Tables"]["PropertyPrice"]["Row"][]) ?? []);
+      setProps(p.data);
+      setGeoUnits(await fetchUnitsWithAncestors(p.data.flatMap((x) => (x.geo_unit_id ? [x.geo_unit_id] : []))));
+      setPrices(pr.data);
       const codes = ((cc.data as { country_code: string }[]) ?? []).map((r) => r.country_code);
       setCountries(codes);
       if (codes.length > 0 && !codes.includes("AR") && !controlTower) setCountryCode(codes[0]);
@@ -95,14 +134,12 @@ export function ReportsPriceGeoPage({
       return;
     }
     let cancelled = false;
-    void supabase
-      .from("GeoUnit")
-      .select("country_code")
-      .in("id", ids)
-      .then(({ data }) => {
-        if (cancelled || !data?.length) return;
+    void fetchByIds<{ country_code: string }>(ids, (chunk, from, to) =>
+      supabase.from("GeoUnit").select("country_code").in("id", chunk).order("id").range(from, to),
+    ).then(({ data }) => {
+        if (cancelled || !data.length) return;
         const freq = new Map<string, number>();
-        for (const row of data as { country_code: string }[]) {
+        for (const row of data) {
           freq.set(row.country_code, (freq.get(row.country_code) ?? 0) + 1);
         }
         const pick = [...freq.entries()]
@@ -122,19 +159,22 @@ export function ReportsPriceGeoPage({
       return;
     }
     let cancelled = false;
-    void supabase
-      .from("ExchangeRate")
-      .select("*")
-      .eq("organization_id", orgId)
-      .order("effective_at", { ascending: true })
-      .then(({ data, error }) => {
+    void fetchAllRows<ExchangeRateRow>((from, to) =>
+      supabase
+        .from("ExchangeRate")
+        .select("*")
+        .eq("organization_id", orgId)
+        .order("effective_at")
+        .order("id")
+        .range(from, to),
+    ).then(({ data, error }) => {
         if (cancelled) return;
         if (error) {
           console.error(error);
           setRateRows([]);
           return;
         }
-        setRateRows((data as ExchangeRateRow[]) ?? []);
+        setRateRows(data);
       });
     return () => {
       cancelled = true;
@@ -146,15 +186,13 @@ export function ReportsPriceGeoPage({
     let cancelled = false;
     void (async () => {
       const c = countryCode.trim().toUpperCase();
-      const [{ data: defRows }, { data: units }, { data: rootRow }] = await Promise.all([
+      const [{ data: defRows }, { data: rootRow }] = await Promise.all([
         supabase.rpc("list_geo_level_defs", { p_country: c }),
-        supabase.from("GeoUnit").select("id,country_code,parent_id,level_index,name").eq("country_code", c),
         supabase.rpc("get_geo_country_root_id", { p_country: c }),
       ]);
       if (cancelled) return;
       const d = (defRows as GeoLevelDefRow[]) ?? [];
       setDefs(d);
-      setGeoUnits((units as GeoUnitRow[]) ?? []);
       const rootId = (rootRow as string | null) ?? null;
       setCountryRootId(rootId);
       setUnitFilter1("");

@@ -69,6 +69,19 @@ export function PropertyPhotosPage() {
       setMsg(error.message);
       return;
     }
+    if (newKind === "cover") {
+      /* Una sola portada por propiedad: antes la anterior quedaba también marcada en la base. */
+      const { error: demoteError } = await supabase
+        .from("PropertyFile")
+        .update({ kind: "photo" })
+        .eq("property_id", photo.property_id)
+        .eq("kind", "cover")
+        .neq("id", photo.id);
+      if (demoteError) {
+        setMsg(demoteError.message);
+        return;
+      }
+    }
     setPhotos((prev) => {
       const updated = prev.map((p) =>
         p.id === photo.id

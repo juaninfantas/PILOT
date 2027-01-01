@@ -185,7 +185,7 @@ export function PropertyDetailPage() {
   useEffect(() => {
     setEditFormKey(0);
     void load();
-  }, [id, canEdit]);
+  }, [id]);
 
   useLayoutEffect(() => {
     if (location.hash !== "#fotos-galeria") return;
@@ -586,15 +586,11 @@ export function PropertyDetailPage() {
   const sharePdfData = useMemo((): PublicPropertyPdfInput | null => {
     if (!property || !fallbackOrg || !id) return null;
     const listing = prices.filter((p) => p.kind === "LISTING_PUBLIC");
-    let best: PriceRow | null = null;
-    let bestAmt = Number.NEGATIVE_INFINITY;
-    for (const pr of listing) {
-      const n = Number(pr.amount);
-      if (Number.isFinite(n) && n > bestAmt) {
-        bestAmt = n;
-        best = pr;
-      }
-    }
+    /* Precio vigente = el más reciente (antes se tomaba el más alto del historial). */
+    const current = listing.reduce<PriceRow | null>(
+      (acc, pr) => (!acc || new Date(pr.effective_at).getTime() > new Date(acc.effective_at).getTime() ? pr : acc),
+      null,
+    );
     const photo_urls = files
       .filter((f) => f.kind === "photo" || f.kind === "cover")
       .sort((a, b) => {
@@ -641,7 +637,7 @@ export function PropertyDetailPage() {
         lng: property.lng,
         geo_path_labeled: geoPathLabeled,
       },
-      public_price: best ? { amount: String(best.amount), currency: best.currency } : null,
+      public_price: current ? { amount: String(current.amount), currency: current.currency } : null,
       photo_urls,
     };
   }, [property, fallbackOrg, prices, id, files, geoPathLabeled]);

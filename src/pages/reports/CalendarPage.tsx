@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Calendar,
@@ -8,6 +8,7 @@ import {
   type View,
 } from "react-big-calendar";
 import dayjs from "dayjs";
+import "dayjs/locale/es";
 import { Clock, MapPin, Repeat2 } from "lucide-react";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import { RequirePermission } from "../../components/RequirePermission";
@@ -17,6 +18,7 @@ import { Modal } from "../../components/ui/modal";
 import { Label } from "../../components/ui/label";
 import { TimeSelect } from "../../components/ui/time-select";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
 import { useAuth } from "../../contexts/AuthContext";
 import { useActiveOrganization } from "../../contexts/OrganizationContext";
 import type { Database } from "../../types/database";
@@ -215,7 +217,7 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
   const [eventModalError, setEventModalError] = useState<string | null>(null);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
 
-  const baselineSnapshotRef = useRef<string>("");
+  const [baselineSnapshot, setBaselineSnapshot] = useState("");
 
   const [title, setTitle] = useState("");
   const [startDate, setStartDate] = useState("");
@@ -261,7 +263,7 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
     [title, startDate, endDateAllDay, startTime, endTime, allDay, location, notes, recurrence, weeklyDays, recurrenceUntil],
   );
 
-  const isDirty = currentSnapshot !== baselineSnapshotRef.current;
+  const isDirty = currentSnapshot !== baselineSnapshot;
   const isEditMode = editingEventId !== null;
   const saveDisabled = (isEditMode && !isDirty) || eventSubmitting || eventDeleting;
   const editingRow = useMemo(
@@ -272,16 +274,23 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
 
   async function load() {
     const [a, e] = await Promise.all([
-      supabase
-        .from("OpportunityActivity")
-        .select("*, Property(title)")
-        .not("due_at", "is", null)
-        .order("due_at", { ascending: true })
-        .limit(100),
-      supabase.from("CalendarEvent").select("*").order("starts_at", { ascending: true }).limit(200),
+      fetchAllRows<ActivityWithProperty>((from, to) =>
+        supabase
+          .from("OpportunityActivity")
+          .select("*, Property(title)")
+          .not("due_at", "is", null)
+          .order("due_at")
+          .order("id")
+          .range(from, to),
+      ),
+      fetchAllRows<EventRow>((from, to) =>
+        supabase.from("CalendarEvent").select("*").order("starts_at").order("id").range(from, to),
+      ),
     ]);
-    setActivities((a.data as ActivityWithProperty[]) ?? []);
-    setEvents((e.data as EventRow[]) ?? []);
+    setActivities(a.data);
+    setEvents(e.data);
+    const failure = a.error ?? e.error;
+    if (failure) setMsg(failure.message);
   }
 
   useEffect(() => {
@@ -317,7 +326,7 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
       weeklyDays: [dayjs(d).day()],
       recurrenceUntil: "",
     });
-    baselineSnapshotRef.current = serializeSnapshot(snap);
+    setBaselineSnapshot(serializeSnapshot(snap));
     applySnapshot(snap);
     setEditingEventId(null);
     setEditingOccurrenceStartMs(null);
@@ -327,7 +336,7 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
 
   function openEditModal(row: EventRow, occurrenceStartMs: number | null) {
     const snap = eventRowToFields(row);
-    baselineSnapshotRef.current = serializeSnapshot(snap);
+    setBaselineSnapshot(serializeSnapshot(snap));
     applySnapshot(snap);
     setEditingEventId(row.id);
     setEditingOccurrenceStartMs(occurrenceStartMs);
@@ -337,7 +346,7 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
 
   function requestCloseModal() {
     if (eventSubmitting || eventDeleting) return;
-    if (currentSnapshot !== baselineSnapshotRef.current) {
+    if (currentSnapshot !== baselineSnapshot) {
       const ok = window.confirm(
         "¿Cerrar sin guardar? Los cambios que hiciste en este evento se perderán.",
       );
@@ -459,7 +468,7 @@ export function CalendarPage({ embedded = false }: { embedded?: boolean }) {
         weeklyDays,
         recurrenceUntil,
       });
-      baselineSnapshotRef.current = serializeSnapshot(nextBaseline);
+      setBaselineSnapshot(serializeSnapshot(nextBaseline));
 
       setEventModalOpen(false);
       setEditingEventId(null);

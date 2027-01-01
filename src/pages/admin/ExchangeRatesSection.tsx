@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
 import { useAuth } from "../../contexts/AuthContext";
 import { useOrganization } from "../../contexts/OrganizationContext";
 import { Button } from "../../components/ui/button";
@@ -69,13 +70,17 @@ export function ExchangeRatesSection() {
       return;
     }
     setLoading(true);
-    const { data, error } = await supabase
-      .from("ExchangeRate")
-      .select("*")
-      .eq("organization_id", orgId)
-      .order("currency_from")
-      .order("currency_to")
-      .order("effective_at", { ascending: false });
+    const { data, error } = await fetchAllRows<Row>((from, to) =>
+      supabase
+        .from("ExchangeRate")
+        .select("*")
+        .eq("organization_id", orgId)
+        .order("currency_from")
+        .order("currency_to")
+        .order("effective_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+    );
     setLoading(false);
     if (error) {
       setErr(error.message);
@@ -83,7 +88,7 @@ export function ExchangeRatesSection() {
       return;
     }
     setErr(null);
-    setRows((data as Row[]) ?? []);
+    setRows(data);
   }, [orgId]);
 
   useEffect(() => {

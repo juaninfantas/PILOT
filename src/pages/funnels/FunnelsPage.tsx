@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows, fetchByIds } from "../../lib/supabase-fetch";
+import { recordFunnelMove } from "../../lib/funnel-history";
 import { useAuth } from "../../contexts/AuthContext";
 import { hasPermission } from "../../lib/permissions";
 import { RequirePermission } from "../../components/RequirePermission";
@@ -25,7 +27,7 @@ type Stage = Database["public"]["Tables"]["FunnelStage"]["Row"];
 type OppStatus = Database["public"]["Tables"]["Opportunity"]["Row"]["status"];
 
 export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
-  const { permissions } = useAuth();
+  const { permissions, user } = useAuth();
   const canManage = hasPermission(permissions, "manage_opportunities");
   const [rows, setRows] = useState<Opp[]>([]);
   const [funnels, setFunnels] = useState<Funnel[]>([]);
@@ -49,59 +51,70 @@ export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
     return stages.filter((s) => s.funnel_id === modalFunnelId).sort((a, b) => a.position - b.position);
   }, [stages, modalFunnelId]);
 
-  async function loadAll() {
+  const loadAll = useCallback(async () => {
     setLoading(true);
-    const [{ data: f }, { data: s }, { data: o }] = await Promise.all([
+    const [{ data: f }, { data: s }, { data: list }] = await Promise.all([
       supabase.from("Funnel").select("*").order("name"),
       supabase.from("FunnelStage").select("*").order("position"),
-      supabase.from("Opportunity").select("*").order("updated_at", { ascending: false }),
+      fetchAllRows<Opp>((from, to) =>
+        supabase.from("Opportunity").select("*").order("updated_at", { ascending: false }).order("id").range(from, to),
+      ),
     ]);
     const funnelRows = (f as Funnel[]) ?? [];
     const stageRows = (s as Stage[]) ?? [];
-    const list = (o as Opp[]) ?? [];
     const ids = [...new Set(list.map((x) => x.person_id))];
-    const { data: persons } = ids.length
-      ? await supabase.from("Person").select("id, name").in("id", ids)
-      : { data: [] as { id: string; name: string }[] };
-    const byId = Object.fromEntries((persons ?? []).map((p) => [p.id, p.name]));
+    const { data: persons } = await fetchByIds<{ id: string; name: string }>(ids, (chunk, from, to) =>
+      supabase.from("Person").select("id, name").in("id", chunk).order("id").range(from, to),
+    );
+    const byId = Object.fromEntries(persons.map((p) => [p.id, p.name]));
     const hydrated = list.map((x) => ({ ...x, person_name: byId[x.person_id] }));
 
     const oppIds = hydrated.map((x) => x.id);
     const nextCard: Record<string, OppCardPropertyLine[]> = {};
     if (oppIds.length) {
-      const { data: linkRows } = await supabase
-        .from("OpportunityProperty")
-        .select("opportunity_id, property_id, link_status")
-        .in("opportunity_id", oppIds)
-        .is("archived_at", null);
-      const links = (linkRows ?? []) as {
+      const { data: links } = await fetchByIds<{
         opportunity_id: string;
         property_id: string;
         link_status: OppPropertyLinkStatus;
-      }[];
+      }>(oppIds, (chunk, from, to) =>
+        supabase
+          .from("OpportunityProperty")
+          .select("opportunity_id, property_id, link_status")
+          .in("opportunity_id", chunk)
+          .is("archived_at", null)
+          .order("opportunity_id")
+          .order("property_id")
+          .range(from, to),
+      );
       const propIds = [...new Set(links.map((l) => l.property_id))];
       const titleById: Record<string, string> = {};
       if (propIds.length) {
-        const { data: propRows } = await supabase.from("Property").select("id, title").in("id", propIds);
-        for (const p of propRows ?? []) titleById[p.id] = (p.title ?? "").trim() || "Propiedad";
+        const { data: propRows } = await fetchByIds<{ id: string; title: string | null }>(propIds, (chunk, from, to) =>
+          supabase.from("Property").select("id, title").in("id", chunk).order("id").range(from, to),
+        );
+        for (const p of propRows) titleById[p.id] = (p.title ?? "").trim() || "Propiedad";
       }
       type PriceRow = Pick<
         Database["public"]["Tables"]["PropertyPrice"]["Row"],
         "property_id" | "amount" | "currency" | "kind" | "effective_at"
       >;
-      let latestPriceByProp: Record<
+      const latestPriceByProp: Record<
         string,
         { amount: string; currency: string; kind: Database["public"]["Tables"]["PropertyPrice"]["Row"]["kind"] }
       > = {};
       if (propIds.length) {
-        const { data: priceRows } = await supabase
-          .from("PropertyPrice")
-          .select("property_id, amount, currency, kind, effective_at")
-          .in("property_id", propIds)
-          .in("kind", ["LISTING_PUBLIC", "LISTING_RESERVED"])
-          .order("effective_at", { ascending: false });
+        const { data: priceRows } = await fetchByIds<PriceRow>(propIds, (chunk, from, to) =>
+          supabase
+            .from("PropertyPrice")
+            .select("property_id, amount, currency, kind, effective_at")
+            .in("property_id", chunk)
+            .in("kind", ["LISTING_PUBLIC", "LISTING_RESERVED"])
+            .order("effective_at", { ascending: false })
+            .order("id")
+            .range(from, to),
+        );
         const seen = new Set<string>();
-        for (const r of (priceRows ?? []) as PriceRow[]) {
+        for (const r of priceRows) {
           const pid = r.property_id;
           if (seen.has(pid)) continue;
           seen.add(pid);
@@ -114,7 +127,7 @@ export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
         const pr = latestPriceByProp[pid];
         if (!pr) return null;
         const modo = pr.kind === "LISTING_RESERVED" ? "Reservado" : "Público";
-        return `${pr.currency} ${Number(pr.amount).toLocaleString()} (${modo})`;
+        return `${pr.currency} ${Number(pr.amount).toLocaleString("es-AR")} (${modo})`;
       }
       for (const l of links) {
         const line: OppCardPropertyLine = {
@@ -135,13 +148,13 @@ export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
     setFunnels(funnelRows);
     setStages(stageRows);
     setRows(hydrated);
-    if (!selectedFunnel && funnelRows[0]?.id) setSelectedFunnel(funnelRows[0].id);
+    setSelectedFunnel((cur) => cur || (funnelRows[0]?.id ?? ""));
     setLoading(false);
-  }
+  }, []);
 
   useEffect(() => {
     void loadAll();
-  }, []);
+  }, [loadAll]);
 
   const funnelParam = searchParams.get("funnel");
   useEffect(() => {
@@ -168,21 +181,24 @@ export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
   }, [rows, selectedStages, selectedFunnel]);
 
   async function onDropStage(stageId: string) {
-    if (!dragId) return;
+    const movedId = dragId;
+    setDragId(null);
+    setDragOverStage(null);
+    if (!movedId) return;
     if (selectedFunnelRow?.is_system) return;
-    const row = rows.find((x) => x.id === dragId);
+    const row = rows.find((x) => x.id === movedId);
     if (!row || row.stage_id === stageId) return;
     const { error } = await supabase
       .from("Opportunity")
       .update({ stage_id: stageId, funnel_id: selectedFunnel, status: "OPEN" })
-      .eq("id", dragId);
+      .eq("id", movedId);
     if (error) setMsg(error.message);
     else {
       setMsg("Oportunidad movida.");
-      setRows((prev) => prev.map((x) => (x.id === dragId ? { ...x, stage_id: stageId, funnel_id: selectedFunnel } : x)));
+      const next = { stage_id: stageId, funnel_id: selectedFunnel, status: "OPEN" as const };
+      setRows((prev) => prev.map((x) => (x.id === movedId ? { ...x, ...next } : x)));
+      void recordFunnelMove({ opportunityId: movedId, userId: user?.id, prev: row, next });
     }
-    setDragId(null);
-    setDragOverStage(null);
   }
 
   async function persistOppFunnelMove(oppId: string, targetFunnelId: string, targetStageId: string): Promise<boolean> {
@@ -209,6 +225,15 @@ export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
       return false;
     }
     setMsg("Oportunidad movida de funnel.");
+    const before = rows.find((x) => x.id === oppId);
+    if (before) {
+      void recordFunnelMove({
+        opportunityId: oppId,
+        userId: user?.id,
+        prev: before,
+        next: { funnel_id: targetFunnelId, stage_id: targetStageId, status: "OPEN" },
+      });
+    }
     setCardTarget((prev) => ({ ...prev, [oppId]: { funnelId: targetFunnelId, stageId: targetStageId } }));
     setRows((prev) =>
       prev.map((x) => (x.id === oppId ? { ...x, funnel_id: targetFunnelId, stage_id: targetStageId, status: "OPEN" } : x)),
@@ -240,6 +265,12 @@ export function FunnelsPage({ embedded = false }: { embedded?: boolean }) {
       return false;
     }
     setMsg(`Oportunidad marcada como ${label}.`);
+    void recordFunnelMove({
+      opportunityId: oppId,
+      userId: user?.id,
+      prev: row,
+      next: { funnel_id: systemFunnel.id, stage_id: systemStage.id, status },
+    });
     setRows((prev) =>
       prev.map((x) => (x.id === oppId ? { ...x, status, funnel_id: systemFunnel.id, stage_id: systemStage.id } : x)),
     );

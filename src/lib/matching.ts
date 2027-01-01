@@ -2,6 +2,7 @@ import type { ListingStatus, PersonPreference, PropertyKind } from "../types/dat
 import { parseBuyerExtraJson, scoreBuyerExtra, hasAnyBuyerCriterion } from "./buyer-extra";
 import { parsePropertyKinds, parseStringArray, parseTagsLoose } from "./crm-json";
 import { PROPERTY_KIND_LABEL } from "./property-options";
+import type { CurrencyConverter, PublicPrice } from "./currency-convert";
 
 export type MatchWeights = {
   zone: number;
@@ -57,7 +58,8 @@ export type PropPick = {
 export function scorePropertyMatch(
   property: PropPick,
   preference: PersonPreference | null,
-  publicPrice: number | null,
+  publicPrice: PublicPrice | null,
+  convert: CurrencyConverter,
   weights: MatchWeights = DEFAULT_WEIGHTS,
 ): MatchExplain {
   const zones = preference ? parseStringArray(preference.zones_json) : [];
@@ -96,13 +98,18 @@ export function scorePropertyMatch(
   const hasPriceBand =
     (minPrice != null && Number.isFinite(minPrice)) || (maxPrice != null && Number.isFinite(maxPrice));
 
+  /* El rango del interesado puede estar en otra moneda que el precio publicado. */
+  const pubInPrefCurrency = publicPrice ? convert(publicPrice.amount, publicPrice.currency, priceCurrency) : null;
+
   if (!hasPriceBand) {
     pricePts = 0;
     priceDetail = "Sin mínimo/máximo de precio (0 pts en precio)";
-  } else if (publicPrice == null || !Number.isFinite(publicPrice)) {
+  } else if (publicPrice == null || !Number.isFinite(publicPrice.amount)) {
     priceDetail = "Propiedad sin precio público vigente";
+  } else if (pubInPrefCurrency == null) {
+    priceDetail = `Falta el tipo de cambio para comparar ${publicPrice.currency} con ${priceCurrency} (0 pts en precio)`;
   } else {
-    const pub = publicPrice;
+    const pub = Math.round(pubInPrefCurrency);
     const belowMin = minPrice != null && pub < minPrice;
     const aboveMax = maxPrice != null && pub > maxPrice;
     const loLabel = minPrice != null ? String(minPrice) : "−∞";
@@ -110,18 +117,18 @@ export function scorePropertyMatch(
 
     if (!belowMin && !aboveMax) {
       pricePts = 1;
-      priceDetail = `Precio público ${pub.toLocaleString()} ${priceCurrency} dentro del rango [${loLabel}, ${hiLabel}]`;
+      priceDetail = `Precio público ${pub.toLocaleString("es-AR")} ${priceCurrency} dentro del rango [${loLabel}, ${hiLabel}]`;
     } else if (belowMin && minPrice != null && minPrice > 0) {
       const ratio = pub / minPrice;
       pricePts = Math.max(0, ratio);
-      priceDetail = `Precio ${pub.toLocaleString()} ${priceCurrency} por debajo del mínimo ${minPrice.toLocaleString()} (${Math.round(ratio * 100)}%)`;
+      priceDetail = `Precio ${pub.toLocaleString("es-AR")} ${priceCurrency} por debajo del mínimo ${minPrice.toLocaleString("es-AR")} (${Math.round(ratio * 100)}%)`;
     } else if (aboveMax && maxPrice != null && maxPrice > 0) {
       const ratio = maxPrice / pub;
       pricePts = Math.max(0, ratio);
-      priceDetail = `Precio ${pub.toLocaleString()} ${priceCurrency} por encima del máximo ${maxPrice.toLocaleString()} (${Math.round(ratio * 100)}%)`;
+      priceDetail = `Precio ${pub.toLocaleString("es-AR")} ${priceCurrency} por encima del máximo ${maxPrice.toLocaleString("es-AR")} (${Math.round(ratio * 100)}%)`;
     } else {
       pricePts = 0;
-      priceDetail = `Precio ${pub.toLocaleString()} fuera del rango declarado`;
+      priceDetail = `Precio ${pub.toLocaleString("es-AR")} fuera del rango declarado`;
     }
   }
 

@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Button } from "./button";
@@ -14,17 +14,43 @@ type ModalProps = {
 };
 
 export function Modal({ open, title, onClose, children, footer, panelClassName }: ModalProps) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    if (!panelRef.current?.contains(previous)) panelRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) onCloseRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      previous?.focus?.();
+    };
+  }, [open]);
+
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         className={cn(
-          "w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg",
+          "max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl outline-none border border-[var(--border)] bg-[var(--card)] shadow-lg",
           panelClassName,
         )}
       >
         <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
-          <h3 className="text-base font-semibold">{title}</h3>
+          <h3 id={titleId} className="text-base font-semibold">{title}</h3>
           <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Cerrar">
             <X className="size-4" />
           </Button>

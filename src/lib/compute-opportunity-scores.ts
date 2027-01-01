@@ -1,7 +1,8 @@
 import { supabase } from "./supabase";
+import { fetchAllRows, fetchByIds } from "./supabase-fetch";
 import { scorePropertyMatch } from "./matching";
-import type { PersonPreference, PropertyKind } from "../types/database";
-import type { Database } from "../types/database";
+import { latestPriceByProperty, loadCurrencyConverter, type CurrencyConverter, type PublicPrice } from "./currency-convert";
+import type { Database, PersonPreference } from "../types/database";
 
 type PropRow = Database["public"]["Tables"]["Property"]["Row"];
 
@@ -12,16 +13,44 @@ export type RankedProperty = {
   explain: ReturnType<typeof scorePropertyMatch>;
 };
 
-/** Último precio público por propiedad (misma lógica que recompute-matching). */
-function latestPublicByProperty(rows: { property_id: string; amount: string | number }[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const r of rows) {
-    if (!m.has(r.property_id)) {
-      const n = Number(r.amount);
-      if (Number.isFinite(n)) m.set(r.property_id, n);
-    }
-  }
-  return m;
+/** Datos comunes a todas las personas: se cargan una sola vez por cálculo. */
+export type RankingBase = {
+  properties: PropRow[];
+  prices: Map<string, PublicPrice>;
+  convert: CurrencyConverter;
+};
+
+export async function loadRankingBase(organizationId: string): Promise<{ base: RankingBase | null; error?: string }> {
+  const [{ data: properties, error }, convert] = await Promise.all([
+    fetchAllRows<PropRow>((from, to) =>
+      supabase.from("Property").select("*").eq("organization_id", organizationId).order("id").range(from, to),
+    ),
+    loadCurrencyConverter(),
+  ]);
+  if (error) return { base: null, error: error.message };
+  const { data: priceRows, error: priceError } = await fetchByIds<{ property_id: string; amount: string; currency: string }>(
+    properties.map((p) => p.id),
+    (chunk, from, to) =>
+      supabase
+        .from("PropertyPrice")
+        .select("property_id, amount, currency, effective_at")
+        .in("property_id", chunk)
+        .eq("kind", "LISTING_PUBLIC")
+        .order("effective_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+  );
+  if (priceError) return { base: null, error: priceError.message };
+  return { base: { properties, prices: latestPriceByProperty(priceRows), convert } };
+}
+
+export function rankPropertiesForPreference(base: RankingBase, pref: PersonPreference | null): RankedProperty[] {
+  return base.properties
+    .map((prop) => {
+      const explain = scorePropertyMatch(prop, pref, base.prices.get(prop.id) ?? null, base.convert);
+      return { property_id: prop.id, title: prop.title, score: explain.score, explain };
+    })
+    .sort((a, b) => b.score - a.score);
 }
 
 /** Calcula score persona–propiedad para todas las propiedades de la organización. */
@@ -29,59 +58,11 @@ export async function rankPropertiesForPerson(
   organizationId: string,
   personId: string,
 ): Promise<{ ranked: RankedProperty[]; error?: string }> {
-  const { data: prefRow, error: pe } = await supabase
-    .from("PersonPreference")
-    .select("*")
-    .eq("person_id", personId)
-    .maybeSingle();
+  const [{ data: pref, error: pe }, { base, error }] = await Promise.all([
+    supabase.from("PersonPreference").select("*").eq("person_id", personId).maybeSingle(),
+    loadRankingBase(organizationId),
+  ]);
   if (pe) return { ranked: [], error: pe.message };
-
-  const pref = prefRow as PersonPreference | null;
-
-  const { data: props, error: propsE } = await supabase.from("Property").select("*").eq("organization_id", organizationId);
-  if (propsE) return { ranked: [], error: propsE.message };
-  const list = (props as PropRow[]) ?? [];
-  if (!list.length) return { ranked: [] };
-
-  const ids = list.map((p) => p.id);
-  const { data: priceRows } = await supabase
-    .from("PropertyPrice")
-    .select("property_id, amount, effective_at")
-    .in("property_id", ids)
-    .eq("kind", "LISTING_PUBLIC")
-    .order("effective_at", { ascending: false });
-
-  const ordered = (priceRows as { property_id: string; amount: string }[]) ?? [];
-  const latest = latestPublicByProperty(ordered);
-
-  const ranked: RankedProperty[] = list.map((prop) => {
-    const pubAmount = latest.get(prop.id) ?? null;
-    const explain = scorePropertyMatch(
-      {
-        city_zone: prop.city_zone,
-        kind: prop.kind as PropertyKind,
-        listing_status: prop.listing_status,
-        covered_m2: prop.covered_m2,
-        total_m2: prop.total_m2,
-        amenity_tags: prop.amenity_tags,
-        condition: prop.condition,
-        title: prop.title,
-        description: prop.description,
-        rooms: prop.rooms,
-        bathrooms: prop.bathrooms,
-        parking: prop.parking,
-      },
-      pref,
-      pubAmount,
-    );
-    return {
-      property_id: prop.id,
-      title: prop.title,
-      score: explain.score,
-      explain,
-    };
-  });
-
-  ranked.sort((a, b) => b.score - a.score);
-  return { ranked };
+  if (!base) return { ranked: [], error };
+  return { ranked: rankPropertiesForPreference(base, pref as PersonPreference | null) };
 }

@@ -61,7 +61,7 @@ export function PropertyNewPage() {
     const city_zone = String(fd.get("city_zone") ?? "").trim();
     if (!title || !city_zone) {
       setError("Título y localidad son obligatorios.");
-      setTab("general");
+      setTab(title ? "ubicacion" : "general");
       return;
     }
     const kind = String(fd.get("kind") ?? "OTHER") as PropertyKind;
@@ -121,13 +121,14 @@ export function PropertyNewPage() {
 
     const priceAmount = fd.get("initialPriceAmount");
     if (priceAmount) {
-      await supabase.from("PropertyPrice").insert({
+      const { error: priceError } = await supabase.from("PropertyPrice").insert({
         property_id: prop.id,
         amount: String(priceAmount),
         currency: normalizeCurrencyCode(String(fd.get("initialPriceCurrency") ?? "USD"), codeSet),
         kind: "LISTING_PUBLIC",
         created_by_id: uid,
       });
+      if (priceError) window.alert(`La propiedad se creó, pero no se guardó el precio: ${priceError.message}`);
     }
 
     setPending(false);
@@ -142,7 +143,11 @@ export function PropertyNewPage() {
           <p className="text-sm text-[var(--muted)]">Título y localidad obligatorios.</p>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-5 rounded-xl border border-[var(--border)] bg-[var(--card)] p-6">
+        <form
+          onSubmit={onSubmit}
+          /* Los campos obligatorios están en General: sin esto, guardar desde otra pestaña no hacía nada. */
+          onInvalidCapture={() => setTab("general")}
+          className="space-y-5 rounded-xl border border-[var(--border)] bg-[var(--card)] p-6">
           <Tabs tabs={FORM_TABS} active={tab} onChange={setTab} />
 
           {/* ── Tab: General ─────────────────────────────────────── */}

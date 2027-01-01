@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Eye, LayoutGrid, LayoutList } from "lucide-react";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows, fetchByIds } from "../../lib/supabase-fetch";
 import { useActiveOrganization } from "../../contexts/OrganizationContext";
 import { useAuth } from "../../contexts/AuthContext";
 import { hasPermission } from "../../lib/permissions";
@@ -63,7 +64,9 @@ export function PropertiesPage() {
     setError(null);
     setActionError(null);
     void (async () => {
-      const { data, error: e } = await supabase.from("Property").select("*").order("created_at", { ascending: false });
+      const { data: list, error: e } = await fetchAllRows<Property>((from, to) =>
+        supabase.from("Property").select("*").order("created_at", { ascending: false }).order("id").range(from, to),
+      );
       if (e) {
         setError(e.message);
         setRows([]);
@@ -71,7 +74,6 @@ export function PropertiesPage() {
         setLoading(false);
         return;
       }
-      const list = (data as Property[]) ?? [];
       setRows(list);
       if (canSeeAuthors) {
         const authorIds = [...new Set(list.map((p) => p.created_by_id).filter(Boolean))] as string[];
@@ -85,14 +87,16 @@ export function PropertiesPage() {
       const ids = list.map((p) => p.id);
       let map = new Map<string, string>();
       if (ids.length > 0) {
-        const { data: files, error: fe } = await supabase
-          .from("PropertyFile")
-          .select("property_id, url, kind, created_at")
-          .in("property_id", ids)
-          .in("kind", ["cover", "photo"]);
-        if (!fe && files?.length) {
-          map = coverUrlMapFromFiles(files as FileRowPick[]);
-        }
+        const { data: files } = await fetchByIds<FileRowPick>(ids, (chunk, from, to) =>
+          supabase
+            .from("PropertyFile")
+            .select("property_id, url, kind, created_at")
+            .in("property_id", chunk)
+            .in("kind", ["cover", "photo"])
+            .order("id")
+            .range(from, to),
+        );
+        map = coverUrlMapFromFiles(files);
       }
       setCoverUrls(map);
       setLoading(false);
@@ -268,7 +272,7 @@ export function PropertiesPage() {
                               to={`/dashboard/properties/${p.id}`}
                               className="block size-11 shrink-0 overflow-hidden rounded-md bg-[#ede8df]/80 ring-1 ring-[var(--jif-line)]/25"
                             >
-                              <img src={thumb} alt="" className="size-full object-cover" />
+                              <img src={thumb} alt="" loading="lazy" decoding="async" className="size-full object-cover" />
                             </Link>
                           ) : (
                             <div
@@ -321,6 +325,8 @@ export function PropertiesPage() {
                           <img
                             src={thumb}
                             alt=""
+                            loading="lazy"
+                            decoding="async"
                             className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                           />
                         ) : (

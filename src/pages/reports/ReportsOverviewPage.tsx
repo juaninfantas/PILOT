@@ -3,10 +3,16 @@ import { Link } from "react-router-dom";
 import { RequirePermission } from "../../components/RequirePermission";
 import { NeoCard } from "../../components/ui/neo-brutal";
 import { supabase } from "../../lib/supabase";
+import { fetchAllRows } from "../../lib/supabase-fetch";
+import { buildRatesByPair, pickUsdMultiplier, type ExchangeRateRow } from "../../lib/exchange-rate";
 import type { Database } from "../../types/database";
 import { opportunityStatusLabel } from "../../lib/crm-labels";
 import { MonthlyListingAvgLineChart } from "../../components/charts/MonthlyListingAvgLineChart";
 
+type PriceRow = Pick<
+  Database["public"]["Tables"]["PropertyPrice"]["Row"],
+  "amount" | "currency" | "effective_at"
+>;
 type OppStatus = Database["public"]["Tables"]["Opportunity"]["Row"]["status"];
 
 const STATUS_COLORS: Record<string, string> = {
@@ -24,22 +30,35 @@ function barPct(n: number, max: number) {
 export function ReportsOverviewPage({ embedded = false }: { embedded?: boolean }) {
   const [opps, setOpps] = useState<{ status: OppStatus }[]>([]);
   const [props, setProps] = useState<{ city_zone: string }[]>([]);
-  const [prices, setPrices] = useState<Database["public"]["Tables"]["PropertyPrice"]["Row"][]>([]);
+  const [prices, setPrices] = useState<PriceRow[]>([]);
+  const [rates, setRates] = useState<ExchangeRateRow[]>([]);
 
   useEffect(() => {
     void (async () => {
-      const [o, p, pr] = await Promise.all([
-        supabase.from("Opportunity").select("status"),
-        supabase.from("Property").select("city_zone"),
-        supabase
-          .from("PropertyPrice")
-          .select("*")
-          .eq("kind", "LISTING_PUBLIC")
-          .order("effective_at", { ascending: true }),
+      const [o, p, pr, fx] = await Promise.all([
+        fetchAllRows<{ status: OppStatus }>((from, to) =>
+          supabase.from("Opportunity").select("status").order("id").range(from, to),
+        ),
+        fetchAllRows<{ city_zone: string }>((from, to) =>
+          supabase.from("Property").select("city_zone").order("id").range(from, to),
+        ),
+        fetchAllRows<PriceRow>((from, to) =>
+          supabase
+            .from("PropertyPrice")
+            .select("amount, currency, effective_at")
+            .eq("kind", "LISTING_PUBLIC")
+            .order("effective_at")
+            .order("id")
+            .range(from, to),
+        ),
+        fetchAllRows<ExchangeRateRow>((from, to) =>
+          supabase.from("ExchangeRate").select("*").order("effective_at").order("id").range(from, to),
+        ),
       ]);
-      setOpps((o.data as { status: OppStatus }[]) ?? []);
-      setProps((p.data as { city_zone: string }[]) ?? []);
-      setPrices((pr.data as Database["public"]["Tables"]["PropertyPrice"]["Row"][]) ?? []);
+      setOpps(o.data);
+      setProps(p.data);
+      setPrices(pr.data);
+      setRates(fx.data);
     })();
   }, []);
 
@@ -81,20 +100,28 @@ export function ReportsOverviewPage({ embedded = false }: { embedded?: boolean }
   }, [props]);
   const maxZone = Math.max(...byZone.map(([, v]) => v), 1);
 
-  const monthly = useMemo(() => {
+  const { monthly, skippedNoFx } = useMemo(() => {
+    const ratesByPair = buildRatesByPair(rates);
+    let skippedNoFx = 0;
     const byMonth = new Map<string, { sum: number; n: number }>();
     for (const r of prices) {
+      const usd = Number(r.amount) * (pickUsdMultiplier(r.currency || "USD", r.effective_at, ratesByPair) ?? NaN);
+      if (!Number.isFinite(usd)) {
+        skippedNoFx += 1;
+        continue;
+      }
       const m = r.effective_at.slice(0, 7);
       const cur = byMonth.get(m) ?? { sum: 0, n: 0 };
-      cur.sum += Number(r.amount);
+      cur.sum += usd;
       cur.n += 1;
       byMonth.set(m, cur);
     }
-    return [...byMonth.entries()]
+    const monthly = [...byMonth.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([month, v]) => ({ month, avg: v.n > 0 ? v.sum / v.n : 0, n: v.n }))
       .slice(-10);
-  }, [prices]);
+    return { monthly, skippedNoFx };
+  }, [prices, rates]);
 
   return (
     <RequirePermission slug="view_reports">
@@ -207,7 +234,7 @@ export function ReportsOverviewPage({ embedded = false }: { embedded?: boolean }
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-[var(--jif-line)] pb-4">
               <div>
                 <p className="jif-caps jif-dim" style={{ fontSize: "0.6rem" }}>
-                  Precio público (prom. mensual, últimos meses)
+                  Precio público en USD (prom. mensual, últimos meses)
                 </p>
                 <p className="mt-2 text-xs text-[var(--muted)]">
                   {embedded
@@ -231,6 +258,11 @@ export function ReportsOverviewPage({ embedded = false }: { embedded?: boolean }
                 <MonthlyListingAvgLineChart monthly={monthly} currency="USD" height={240} />
               </div>
             )}
+            {skippedNoFx > 0 ? (
+              <p className="mt-2 text-xs text-[var(--muted)]">
+                {skippedNoFx} {skippedNoFx === 1 ? "precio quedó afuera" : "precios quedaron afuera"} por falta de tipo de cambio a USD en su fecha.
+              </p>
+            ) : null}
           </NeoCard>
         </div>
       </div>
